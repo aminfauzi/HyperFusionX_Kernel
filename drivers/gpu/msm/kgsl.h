@@ -254,6 +254,9 @@ struct kgsl_memdesc {
 	struct page **pages;
 	unsigned int page_count;
 	unsigned int cur_bindings;
+#ifdef CONFIG_TRACE_GPU_MEM
+	u64 trace_global_size;
+#endif
 	/*
 	 * @lock: Spinlock to protect the gpuaddr from being accessed by
 	 * multiple entities trying to map the same SVM region at once
@@ -307,6 +310,10 @@ struct kgsl_mem_entry {
 	struct work_struct work;
 	spinlock_t bind_lock;
 	struct rb_root bind_tree;
+#ifdef CONFIG_TRACE_GPU_MEM
+	u64 trace_size;
+	bool trace_dmabuf;
+#endif
 	/**
 	 * @map_count: Count how many vmas this object is mapped in - used for
 	 * debugfs accounting

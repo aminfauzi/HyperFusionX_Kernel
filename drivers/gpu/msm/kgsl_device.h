@@ -490,6 +490,9 @@ struct kgsl_process_private {
 		atomic64_t max;
 	} stats[KGSL_MEM_ENTRY_MAX];
 	atomic64_t gpumem_mapped;
+#ifdef CONFIG_TRACE_GPU_MEM
+	u64 trace_mem_total;
+#endif
 	struct idr syncsource_idr;
 	spinlock_t syncsource_lock;
 	int fd_count;
@@ -1014,5 +1017,14 @@ struct kgsl_pwr_limit {
 	unsigned int level;
 	struct kgsl_device *device;
 };
+
+#ifdef CONFIG_TRACE_GPU_MEM
+void kgsl_trace_gpu_mem_global(struct kgsl_memdesc *memdesc, bool add);
+#else
+static inline void kgsl_trace_gpu_mem_global(struct kgsl_memdesc *memdesc,
+		bool add)
+{
+}
+#endif
 
 #endif  /* __KGSL_DEVICE_H */

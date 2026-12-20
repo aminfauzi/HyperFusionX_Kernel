@@ -178,8 +178,9 @@ void kgsl_iommu_unmap_global_secure_pt_entry(struct kgsl_device *device,
 		return;
 
 	if (memdesc->pagetable) {
-		if (memdesc->pagetable->name == KGSL_MMU_SECURE_PT)
-			kgsl_mmu_unmap(memdesc->pagetable, memdesc);
+		if (memdesc->pagetable->name == KGSL_MMU_SECURE_PT &&
+		    !kgsl_mmu_unmap(memdesc->pagetable, memdesc))
+			kgsl_trace_gpu_mem_global(memdesc, false);
 	}
 }
 
@@ -199,8 +200,10 @@ int kgsl_iommu_map_global_secure_pt_entry(struct kgsl_device *device,
 			secure_global_size;
 
 		ret = kgsl_mmu_map(pagetable, entry);
-		if (ret == 0)
+		if (ret == 0) {
 			secure_global_size += entry->size;
+			kgsl_trace_gpu_mem_global(entry, true);
+		}
 	}
 	return ret;
 }
@@ -221,6 +224,7 @@ static void kgsl_iommu_remove_global(struct kgsl_mmu *mmu,
 			bitmap_clear(global_map, offset >> PAGE_SHIFT,
 				kgsl_memdesc_footprint(memdesc) >> PAGE_SHIFT);
 
+			kgsl_trace_gpu_mem_global(memdesc, false);
 			memdesc->gpuaddr = 0;
 			memdesc->priv &= ~KGSL_MEMDESC_GLOBAL;
 			global_pt_entries[i].memdesc = NULL;
@@ -274,6 +278,7 @@ static void kgsl_iommu_add_global(struct kgsl_mmu *mmu,
 	strlcpy(global_pt_entries[global_pt_count].name, name,
 			sizeof(global_pt_entries[global_pt_count].name));
 	global_pt_count++;
+	kgsl_trace_gpu_mem_global(memdesc, true);
 }
 
 struct kgsl_memdesc *kgsl_iommu_get_qdss_global_entry(void)

@@ -56,6 +56,9 @@
 #include "kgsl_sync.h"
 #include "kgsl_compat.h"
 #include "kgsl_pool.h"
+#ifdef CONFIG_TRACE_GPU_MEM
+#include <trace/events/gpu_mem.h>
+#endif
 
 #undef MODULE_PARAM_PREFIX
 #define MODULE_PARAM_PREFIX "kgsl."
@@ -94,6 +97,9 @@ struct dmabuf_list_entry {
 	struct page *firstpage;
 	struct list_head node;
 	struct list_head dmabuf_list;
+#ifdef CONFIG_TRACE_GPU_MEM
+	u64 trace_size;
+#endif
 };
 
 struct kgsl_dma_buf_meta {
@@ -295,6 +301,110 @@ kgsl_mem_entry_create(void)
 	return entry;
 }
 
+#ifdef CONFIG_TRACE_GPU_MEM
+/*
+ * Android uses GPU ID 0 for memory accounting on single-GPU devices.
+ * Serialize updates with the trace event itself: otherwise concurrent
+ * absolute-total events can leave the BPF map holding an older value.
+ */
+static DEFINE_SPINLOCK(kgsl_gpu_mem_trace_lock);
+static u64 kgsl_gpu_mem_total;
+
+/* Caller holds kgsl_gpu_mem_trace_lock. */
+static void kgsl_gpu_mem_update(u64 *total, s64 delta, u32 pid)
+{
+	if (WARN_ON_ONCE(delta < 0 && (u64)-delta > *total))
+		return;
+
+	*total += delta;
+	trace_gpu_mem_total(0, pid, *total);
+}
+
+static void kgsl_trace_gpu_mem_dmabuf(struct dmabuf_list_entry *dle,
+		u64 size, bool add)
+{
+	unsigned long flags;
+
+	spin_lock_irqsave(&kgsl_gpu_mem_trace_lock, flags);
+	if (add)
+		dle->trace_size = size;
+
+	kgsl_gpu_mem_update(&kgsl_gpu_mem_total,
+			add ? (s64)dle->trace_size : -(s64)dle->trace_size, 0);
+	spin_unlock_irqrestore(&kgsl_gpu_mem_trace_lock, flags);
+}
+
+/*
+ * Device-wide buffers are registered once, even though they can be mapped
+ * into multiple pagetables. Keep the original charged size for removal.
+ */
+void kgsl_trace_gpu_mem_global(struct kgsl_memdesc *memdesc, bool add)
+{
+	unsigned long flags;
+
+	spin_lock_irqsave(&kgsl_gpu_mem_trace_lock, flags);
+	if (add && !memdesc->trace_global_size) {
+		memdesc->trace_global_size = memdesc->size;
+		kgsl_gpu_mem_update(&kgsl_gpu_mem_total,
+				(s64)memdesc->trace_global_size, 0);
+	} else if (!add && memdesc->trace_global_size) {
+		kgsl_gpu_mem_update(&kgsl_gpu_mem_total,
+				-(s64)memdesc->trace_global_size, 0);
+		memdesc->trace_global_size = 0;
+	}
+	spin_unlock_irqrestore(&kgsl_gpu_mem_trace_lock, flags);
+}
+
+/*
+ * Account committed GPU objects rather than the legacy process stats,
+ * whose add and subtract paths do not consistently use the same size.
+ * Count sparse physical backing once and skip sparse virtual reservations.
+ * DMA-BUF imports count per process but only once in the global total.
+ */
+static void kgsl_trace_gpu_mem_entry(struct kgsl_mem_entry *entry, bool add)
+{
+	struct kgsl_process_private *process = entry->priv;
+	unsigned long flags;
+	s64 delta;
+
+	spin_lock_irqsave(&kgsl_gpu_mem_trace_lock, flags);
+
+	if (add) {
+		if (entry->trace_size ||
+		    (entry->memdesc.flags & KGSL_MEMFLAGS_SPARSE_VIRT))
+			goto out;
+		entry->trace_size = entry->memdesc.size;
+		entry->trace_dmabuf =
+			kgsl_memdesc_usermem_type(&entry->memdesc) ==
+				KGSL_MEM_ENTRY_ION;
+	} else if (!entry->trace_size) {
+		goto out;
+	}
+
+	delta = add ? (s64)entry->trace_size : -(s64)entry->trace_size;
+	kgsl_gpu_mem_update(&process->trace_mem_total, delta,
+			pid_nr(process->pid));
+	/* Refresh the global total even for an already charged import. */
+	kgsl_gpu_mem_update(&kgsl_gpu_mem_total,
+			entry->trace_dmabuf ? 0 : delta, 0);
+
+	if (!add)
+		entry->trace_size = 0;
+out:
+	spin_unlock_irqrestore(&kgsl_gpu_mem_trace_lock, flags);
+}
+#else
+static inline void kgsl_trace_gpu_mem_dmabuf(struct dmabuf_list_entry *dle,
+		u64 size, bool add)
+{
+}
+
+static inline void kgsl_trace_gpu_mem_entry(struct kgsl_mem_entry *entry,
+		bool add)
+{
+}
+#endif
+
 static void add_dmabuf_list(struct kgsl_dma_buf_meta *meta)
 {
 	struct dmabuf_list_entry *dle;
@@ -328,6 +438,8 @@ static void add_dmabuf_list(struct kgsl_dma_buf_meta *meta)
 		list_add(&dle->node, &kgsl_dmabuf_list);
 		meta->dle = dle;
 		list_add(&meta->node, &dle->dmabuf_list);
+		kgsl_trace_gpu_mem_dmabuf(dle,
+				PAGE_ALIGN(meta->entry->memdesc.size), true);
 	}
 	spin_unlock(&kgsl_dmabuf_lock);
 }
@@ -343,6 +455,7 @@ static void remove_dmabuf_list(struct kgsl_dma_buf_meta *meta)
 	list_del(&meta->node);
 	if (list_empty(&dle->dmabuf_list)) {
 		list_del(&dle->node);
+		kgsl_trace_gpu_mem_dmabuf(dle, 0, false);
 		kfree(dle);
 	}
 	spin_unlock(&kgsl_dmabuf_lock);
@@ -427,6 +540,9 @@ kgsl_mem_entry_destroy(struct kref *kref)
 		kgsl_process_sub_stats(entry->priv, memtype,
 			entry->memdesc.size);
 
+	/* Drop trace accounting before releasing the process reference. */
+	kgsl_trace_gpu_mem_entry(entry, false);
+
 	/* Detach from process list */
 	kgsl_mem_entry_detach_process(entry);
 
@@ -467,6 +583,8 @@ static void kgsl_mem_entry_commit_process(struct kgsl_mem_entry *entry)
 {
 	if (!entry)
 		return;
+
+	kgsl_trace_gpu_mem_entry(entry, true);
 
 	spin_lock(&entry->priv->mem_lock);
 	idr_replace(&entry->priv->mem_idr, entry, entry->id);
