@@ -1085,6 +1085,7 @@ void pm_system_irq_wakeup(unsigned int irq_number)
 			#endif /* OPLUS_FEATURE_POWERINFO_STANDBY */
 		}
 		pm_wakeup_irq = irq_number;
+		log_irq_wakeup_reason(irq_number);
 		pm_system_wakeup();
 	}
 }
