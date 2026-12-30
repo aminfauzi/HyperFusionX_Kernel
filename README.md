@@ -1,4 +1,4 @@
-<p align="center"><img width="1536" height="1024" alt="ChatGPT Image Jan 5, 2026, 12_22_09 PM" src="https://github.com/user-attachments/assets/657241b5-98a9-4259-87b3-16c08a33735d" /></p>
+<p align="center"><img width="2172" height="724" alt="HyperFusionX Neon Tech Banner" src="https://github.com/user-attachments/assets/fad973f4-db66-4a56-88b8-ffe24b8a3361" /></p>
 
 <h1 align="center">HyperFusionX Kernel</h1>
 
